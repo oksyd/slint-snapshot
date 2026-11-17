@@ -113,7 +113,7 @@ slint_build::compile_with_config("ui/preview.slint", config)?;
 
 ```toml
 [build-dependencies]
-slint-build = "1.19.0"
+slint-build = "1.19.1"
 ```
 
 Enable host fonts with the `system-fonts` feature. On Linux this requires

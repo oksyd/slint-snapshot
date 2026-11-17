@@ -12,7 +12,6 @@ include = [
     "/LICENSE",
     "/README.md",
 ]
-homepage = "https://github.com/oksyd/slint-snapshot"
 repository = "https://github.com/oksyd/slint-snapshot"
 documentation = "https://docs.rs/slint-snapshot"
 keywords = ["slint", "snapshot", "headless", "rgba", "png"]
@@ -31,7 +30,7 @@ system-fonts = ["slint/std"]
 [dependencies]
 png = { version = "0.18.1", default-features = false }
 tempfile = { version = "3.27.0", optional = true }
-slint = { version = "1.19.0", default-features = false, features = ["compat-1-2", "libm", "renderer-software", "unsafe-single-threaded"] }
+slint = { version = "1.19.1", default-features = false, features = ["compat-1-2", "libm", "renderer-software", "unsafe-single-threaded"] }
 
 [lints.rust]
 unsafe_code = "deny"

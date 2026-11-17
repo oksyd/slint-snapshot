@@ -1,12 +1,10 @@
-set shell := ["bash", "-euc"]
-set windows-shell := ["bash.exe", "-uc"]
-set quiet := true
-
-default:
-    just --list
+set shell := ["bash", "-euo", "pipefail", "-c"]
 
 patch:
     cargo release patch --no-publish --execute
+
+publish:
+    cargo publish
 
 ci:
     cargo fmt --all -- --check

@@ -1,3 +1,13 @@
+## [0.1.5] - 2026-12-01
+
+### ⚙️ Miscellaneous Tasks
+
+- Update
+## [0.1.4] - 2026-11-17
+
+### ⚙️ Miscellaneous Tasks
+
+- Release slint-snapshot version 0.1.4
 ## [0.1.3] - 2026-11-12
 
 ### ⚙️ Miscellaneous Tasks

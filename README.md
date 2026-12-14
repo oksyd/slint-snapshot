@@ -23,7 +23,7 @@ slint::slint! {
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let runtime = SnapshotRuntime::new()?;
-    let ui = Preview::new()?;
+    let ui = Preview::new().expect("create preview window");
     runtime.set_size(ui.window(), (320, 180), 1.0)?;
     runtime.render(ui.window())?
         .write_png(std::path::Path::new("preview.png"))?;
@@ -32,6 +32,28 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 ```
 
 `RenderedFrame` also provides `rgba8()` and `encode_png()`.
+
+## Headless interaction
+
+`SnapshotRuntime` can query elements and send Slint window events without
+any optional features.
+
+For a `TextInput` marked `accessible-id: "search";`, configure embedded or
+system fonts before clicking it. Slint measures text during pointer input.
+
+```rust
+let window = ui.window();
+let search = runtime.find_by_id(window, "search")?;
+runtime.click(&search)?;
+runtime.type_text(window, "Firefox")?;
+runtime.press_key(window, slint::platform::Key::Return)?;
+let frame = runtime.render(window)?;
+```
+
+Coordinates are window-relative logical pixels. The
+[interaction guide](https://docs.rs/slint-snapshot/latest/slint_snapshot/interaction/)
+includes a complete manual-clock example. Queries use a private Slint adapter
+tested with 1.19.1 and do not require `SLINT_EMIT_DEBUG_INFO`.
 
 ## Visual regression tests
 

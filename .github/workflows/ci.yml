@@ -9,7 +9,7 @@ permissions:
 
 env:
   CARGO_TERM_COLOR: always
-  RUSTUP_TOOLCHAIN: 1.100.0
+  RUSTUP_TOOLCHAIN: 1.100.1
 
 jobs:
   default-features:
@@ -22,7 +22,7 @@ jobs:
           persist-credentials: false
 
       - name: Install Rust toolchain
-        run: rustup toolchain install 1.100.0 --profile minimal --component clippy,rustfmt
+        run: rustup toolchain install 1.100.1 --profile minimal --component clippy,rustfmt
 
       - name: Check formatting
         run: cargo fmt --all -- --check
@@ -33,15 +33,15 @@ jobs:
       - name: Run Clippy
         run: cargo clippy --locked --all-targets -- -D warnings
 
-      - name: Run tests
-        run: cargo test --locked --all-targets
+      - name: Run headless tests without Slint debug metadata
+        run: env -u DISPLAY -u WAYLAND_DISPLAY -u SLINT_EMIT_DEBUG_INFO cargo test --locked --all-targets
 
       - name: Check documentation
         env:
           RUSTDOCFLAGS: -D warnings
         run: cargo doc --locked --no-deps
 
-      - name: Check testing API documentation and examples
+      - name: Check testing and interaction documentation and examples
         env:
           RUSTDOCFLAGS: -D warnings
         run: |
@@ -83,7 +83,7 @@ jobs:
           persist-credentials: false
 
       - name: Install Rust toolchain
-        run: rustup toolchain install 1.100.0 --profile minimal --component clippy,rustfmt
+        run: rustup toolchain install 1.100.1 --profile minimal --component clippy,rustfmt
 
       - name: Install Fontconfig development files
         if: runner.os == 'Linux'

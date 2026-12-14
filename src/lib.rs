@@ -7,6 +7,8 @@
 //! Pure in-memory RGBA comparison is available in [`comparison`]. The optional
 //! `testing` Cargo feature adds PNG baselines, explicit create/accept modes,
 //! failure artifacts, and test assertions.
+//! Use [`interaction`] to query elements by `accessible-id` and send pointer
+//! and keyboard events before rendering a frame.
 //!
 //! The runtime does not connect to a desktop or windowing system. By default,
 //! it also does not enable Slint's system-font stack or link the final preview
@@ -69,6 +71,7 @@
 
 pub mod comparison;
 pub mod frame;
+pub mod interaction;
 mod png_codec;
 pub mod runtime;
 

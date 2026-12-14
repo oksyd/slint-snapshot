@@ -273,7 +273,10 @@ impl SnapshotRuntime {
         RuntimeBuilder::default()
     }
 
-    fn adapter(&self, window: &slint::Window) -> Result<Rc<HeadlessWindow>, RuntimeError> {
+    pub(crate) fn adapter(
+        &self,
+        window: &slint::Window,
+    ) -> Result<Rc<HeadlessWindow>, RuntimeError> {
         // HeadlessWindow lives at a stable Rc allocation; WindowAdapter exposes
         // that exact Window by reference. Compare identity, not window properties.
         // Weak entries do not keep components alive; upgrading pins the adapter
@@ -307,7 +310,8 @@ impl SnapshotRuntime {
 
     /// Advances a manual clock and returns its new elapsed time.
     ///
-    /// The next render updates Slint timers and animations at the new time.
+    /// The next render, element query, or input operation updates Slint timers
+    /// and animations at the new time.
     ///
     /// # Errors
     ///
@@ -529,7 +533,7 @@ struct SnapshotPlatform {
     clock: RuntimeClock,
 }
 
-struct HeadlessWindow {
+pub(crate) struct HeadlessWindow {
     window: slint::Window,
     renderer: SoftwareRenderer,
     size: Cell<PhysicalSize>,

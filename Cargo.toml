@@ -2,7 +2,7 @@
 name = "slint-snapshot"
 version = "0.1.5"
 edition = "2024"
-rust-version = "1.100.0"
+rust-version = "1.100.1"
 description = "Headless RGBA and PNG snapshots for compiled Slint components"
 license = "Apache-2.0"
 readme = "README.md"

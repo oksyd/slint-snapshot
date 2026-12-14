@@ -1,8 +1,14 @@
+## [0.1.6] - 2026-12-14
+
+### 🚀 Features
+
+- Add headless element queries and interaction testing
 ## [0.1.5] - 2026-12-01
 
 ### ⚙️ Miscellaneous Tasks
 
 - Update
+- Release slint-snapshot version 0.1.5
 ## [0.1.4] - 2026-11-17
 
 ### ⚙️ Miscellaneous Tasks

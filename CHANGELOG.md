@@ -1,8 +1,17 @@
+## [0.1.7] - 2026-12-29
+
+### 🚀 Features
+
+- Extend headless interaction and visual regression testing
 ## [0.1.6] - 2026-12-14
 
 ### 🚀 Features
 
 - Add headless element queries and interaction testing
+
+### ⚙️ Miscellaneous Tasks
+
+- Release slint-snapshot version 0.1.6
 ## [0.1.5] - 2026-12-01
 
 ### ⚙️ Miscellaneous Tasks

@@ -18,6 +18,19 @@ fn press(window: &Window, key: char) -> Result<(), InteractionError> {
 }
 
 impl SnapshotRuntime {
+    /// Sends a window activation or deactivation event to Slint.
+    ///
+    /// Deactivation notifies the focused item and clears held modifiers.
+    /// This does not activate another window or interact with the desktop.
+    ///
+    /// # Errors
+    ///
+    /// Fails for a foreign window or a dispatch failure.
+    pub fn set_window_active(&self, window: &Window, active: bool) -> Result<(), InteractionError> {
+        self.prepare_input(window)?;
+        dispatch(window, WindowEvent::WindowActiveChanged(active))
+    }
+
     /// Presses a character or [`Key`] without releasing it.
     ///
     /// # Errors
@@ -26,6 +39,24 @@ impl SnapshotRuntime {
     pub fn key_down(&self, window: &Window, key: impl Into<char>) -> Result<(), InteractionError> {
         self.prepare_input(window)?;
         down(window, key.into())
+    }
+
+    /// Sends one auto-repeat event between [`Self::key_down`] and [`Self::key_up`].
+    ///
+    /// Slint receives a key press with `repeat` set to true. The caller controls
+    /// the number of repeats and any manual clock advances between them.
+    ///
+    /// # Errors
+    ///
+    /// Fails for a foreign window or a dispatch failure.
+    pub fn key_repeat(
+        &self,
+        window: &Window,
+        key: impl Into<char>,
+    ) -> Result<(), InteractionError> {
+        self.prepare_input(window)?;
+        let key = key.into();
+        dispatch(window, WindowEvent::KeyPressRepeated { text: key.into() })
     }
 
     /// Releases a character or [`Key`] previously sent with [`Self::key_down`].
@@ -39,6 +70,10 @@ impl SnapshotRuntime {
     }
 
     /// Presses and releases a character or a special key such as [`Key::Return`].
+    ///
+    /// Use `press_key(window, Key::Tab)` to move focus forward and
+    /// [`shortcut(window, &[Key::Shift], Key::Tab)`](Self::shortcut) to move
+    /// backward, unless the focused control consumes the event.
     ///
     /// # Errors
     ///

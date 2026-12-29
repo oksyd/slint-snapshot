@@ -5,25 +5,56 @@ use slint::{LogicalPosition, Window};
 
 use super::{Element, InteractionError, dispatch};
 use crate::SnapshotRuntime;
+use crate::runtime::HeadlessWindow;
 
-fn down(window: &Window, position: LogicalPosition) -> Result<(), InteractionError> {
-    dispatch(
-        window,
-        WindowEvent::PointerPressed {
-            position,
-            button: PointerEventButton::Left,
-        },
-    )
+fn ensure_idle(
+    adapter: &HeadlessWindow,
+    button: PointerEventButton,
+) -> Result<(), InteractionError> {
+    let held = adapter.pressed_button.get();
+    if held.is_some() {
+        return Err(InteractionError::PointerSequence {
+            held,
+            requested: button,
+        });
+    }
+    Ok(())
 }
 
-fn up(window: &Window, position: LogicalPosition) -> Result<(), InteractionError> {
+fn down(
+    adapter: &HeadlessWindow,
+    position: LogicalPosition,
+    button: PointerEventButton,
+) -> Result<(), InteractionError> {
+    ensure_idle(adapter, button)?;
+    adapter.pressed_button.set(Some(button));
     dispatch(
-        window,
-        WindowEvent::PointerReleased {
-            position,
-            button: PointerEventButton::Left,
-        },
+        adapter.window(),
+        WindowEvent::PointerPressed { position, button },
     )
+    .inspect_err(|_| adapter.pressed_button.set(None))
+}
+
+fn finish(
+    adapter: &HeadlessWindow,
+    button: PointerEventButton,
+    position: Result<LogicalPosition, InteractionError>,
+) -> Result<(), InteractionError> {
+    let held = adapter.pressed_button.get();
+    if held != Some(button) {
+        return Err(InteractionError::PointerSequence {
+            held,
+            requested: button,
+        });
+    }
+    adapter.pressed_button.set(None);
+    let window = adapter.window();
+    position
+        .and_then(|position| dispatch(window, WindowEvent::PointerReleased { position, button }))
+        .inspect_err(|_| {
+            // Cancel the grab instead of releasing onto a replacement control.
+            let _ = dispatch(window, WindowEvent::PointerExited);
+        })
 }
 
 impl SnapshotRuntime {
@@ -48,7 +79,7 @@ impl SnapshotRuntime {
     ///
     /// # Errors
     ///
-    /// Fails if the target is stale, ambiguous or not interactable, or dispatch fails.
+    /// Fails if the target is stale or not interactable, or dispatch fails.
     pub fn hover(&self, element: &Element) -> Result<(), InteractionError> {
         let (adapter, position) = self.target(element)?;
         dispatch(adapter.window(), WindowEvent::PointerMoved { position })
@@ -58,34 +89,79 @@ impl SnapshotRuntime {
     ///
     /// # Errors
     ///
-    /// Fails under the same conditions as [`Self::hover`].
+    /// Fails under the same conditions as [`Self::press_with_button`].
     pub fn press(&self, element: &Element) -> Result<(), InteractionError> {
+        self.press_with_button(element, PointerEventButton::Left)
+    }
+
+    /// Presses the specified button. Pair with [`Self::release_with_button`].
+    /// Slint supports one active pointer grab per window.
+    ///
+    /// # Errors
+    ///
+    /// Fails if the window already has a press or [`Self::hover`] would fail.
+    pub fn press_with_button(
+        &self,
+        element: &Element,
+        button: PointerEventButton,
+    ) -> Result<(), InteractionError> {
         let (adapter, position) = self.target(element)?;
-        down(adapter.window(), position)
+        down(&adapter, position, button)
     }
 
     /// Releases the left pointer button over the element.
     ///
     /// # Errors
     ///
-    /// Fails under the same conditions as [`Self::hover`].
+    /// Fails under the same conditions as [`Self::release_with_button`].
     pub fn release(&self, element: &Element) -> Result<(), InteractionError> {
-        let (adapter, position) = self.target(element)?;
-        up(adapter.window(), position)
+        self.release_with_button(element, PointerEventButton::Left)
     }
 
-    /// Moves, presses and releases at the element's visible center.
+    /// Releases the specified button over an element in the pressed window.
+    /// If the target disappeared or is no longer interactable, cancels the grab.
     ///
     /// # Errors
     ///
-    /// Fails under the same conditions as [`Self::hover`].
+    /// Fails without a matching press or if [`Self::hover`] would fail.
+    pub fn release_with_button(
+        &self,
+        element: &Element,
+        button: PointerEventButton,
+    ) -> Result<(), InteractionError> {
+        let adapter = element.adapter()?;
+        let position = self.target(element).map(|(_, position)| position);
+        finish(&adapter, button, position)
+    }
+
+    /// Clicks the left button at the element's visible center.
+    ///
+    /// # Errors
+    ///
+    /// Fails under the same conditions as [`Self::click_with_button`].
     pub fn click(&self, element: &Element) -> Result<(), InteractionError> {
+        self.click_with_button(element, PointerEventButton::Left)
+    }
+
+    /// Moves to the element and clicks the specified button, such as
+    /// [`PointerEventButton::Right`] or [`PointerEventButton::Middle`].
+    ///
+    /// # Errors
+    ///
+    /// Fails under the same conditions as [`Self::press_with_button`].
+    pub fn click_with_button(
+        &self,
+        element: &Element,
+        button: PointerEventButton,
+    ) -> Result<(), InteractionError> {
+        // A move with a button down could start a different drag.
+        ensure_idle(element.adapter()?.as_ref(), button)?;
         self.hover(element)?;
-        // Hover can change the UI. Revalidate before pressing, then always
-        // release at the press position even if the press removed the item.
+        // Hover and press can both change the UI. Keep the press coordinates
+        // for release, but cancel if the original item went away.
         let (adapter, position) = self.target(element)?;
-        down(adapter.window(), position)?;
-        up(adapter.window(), position)
+        down(&adapter, position, button)?;
+        finish(&adapter, button, self.target(element).map(|_| position))
     }
 
     /// Sends two consecutive [clicks](Self::click). Slint tracks click counts
@@ -100,25 +176,37 @@ impl SnapshotRuntime {
     }
 
     /// Drags with the left button from one element to another in the same window.
-    /// Slint handles the drag threshold and drop acceptance.
+    /// Slint handles the drag threshold and drop acceptance. The end position is
+    /// refreshed after motion and the drag is cancelled if no stable target remains.
     ///
     /// # Errors
     ///
-    /// Fails for different windows, invalid targets or a dispatch failure.
+    /// Fails for different windows, invalid or persistently moving targets,
+    /// an existing press, or a dispatch failure.
     pub fn drag_and_drop(&self, from: &Element, to: &Element) -> Result<(), InteractionError> {
         if !Weak::ptr_eq(&from.window, &to.window) {
             return Err(InteractionError::DifferentWindows);
         }
-        let (adapter, start) = self.target(from)?;
         let (_, end) = self.target(to)?;
-        let window = adapter.window();
-        down(window, start)?;
+        let (adapter, start) = self.target(from)?;
+        down(&adapter, start, PointerEventButton::Left)?;
+        let position = self.drag_to(adapter.window(), start, end, to);
+        finish(&adapter, PointerEventButton::Left, position)
+    }
+
+    fn drag_to(
+        &self,
+        window: &Window,
+        start: LogicalPosition,
+        end: LogicalPosition,
+        to: &Element,
+    ) -> Result<LogicalPosition, InteractionError> {
         // An ungrabbed DragArea needs motion inside the source to start the
         // drag. Begin in small steps, then accelerate for distant targets.
         let dx = end.x - start.x;
         let dy = end.y - start.y;
         let distance = dx.abs().max(dy.abs());
-        let moved = std::iter::successors(Some(1.0_f32), |step| Some(step * 1.25))
+        std::iter::successors(Some(1.0_f32), |step| Some(step * 1.25))
             .take_while(|&step| step < distance)
             .map(|step| {
                 LogicalPosition::new(
@@ -126,9 +214,19 @@ impl SnapshotRuntime {
                     start.y + dy * (step / distance),
                 )
             })
-            .chain([end])
-            .try_for_each(|position| dispatch(window, WindowEvent::PointerMoved { position }));
-        moved.and(up(window, end))
+            .try_for_each(|position| dispatch(window, WindowEvent::PointerMoved { position }))?;
+
+        // Starting the drag or entering the DropArea can both change its layout.
+        let (_, mut position) = self.target(to)?;
+        for _ in 0..3 {
+            dispatch(window, WindowEvent::PointerMoved { position })?;
+            let (_, current) = self.target(to)?;
+            if position == current {
+                return Ok(position);
+            }
+            position = current;
+        }
+        Err(InteractionError::MovingTarget(to.description()))
     }
 
     /// Sends a wheel event over the element. Both deltas are in logical pixels,

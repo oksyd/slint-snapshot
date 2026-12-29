@@ -115,17 +115,36 @@ mod fixtures {
 
         export component Transfers inherits Window {
             in property <data-transfer> payload;
+            in property <bool> replace;
+            in property <bool> evade;
+            property <bool> shifted;
+            out property <bool> dragging: source.dragging;
+            out property <bool> misdelivered;
             out property <bool> received;
-            DragArea {
+            source := DragArea {
                 accessible-role: button; accessible-id: "source";
                 x: 0px; y: 0px; width: 40px; height: 40px;
                 data: root.payload;
                 allow-copy: true;
             }
-            DropArea {
-                accessible-role: button; accessible-id: "target";
+            if source.dragging: DropArea {
+                accessible-role: button;
+                accessible-id: root.replace ? "target" : "decoy";
                 x: 120px; y: 40px; width: 40px; height: 40px;
                 can-drop(e) => { DragAction.copy }
+                dropped(e) => {
+                    root.misdelivered = true;
+                    DragAction.copy
+                }
+            }
+            if !root.replace || !source.dragging: DropArea {
+                accessible-role: button; accessible-id: "target";
+                x: !source.dragging ? 120px : root.shifted ? 60px : 180px;
+                y: 40px; width: 40px; height: 40px;
+                can-drop(e) => {
+                    if root.evade { root.shifted = !root.shifted; }
+                    DragAction.copy
+                }
                 dropped(e) => {
                     root.received = true;
                     DragAction.copy
@@ -249,13 +268,20 @@ fn query_errors(runtime: &SnapshotRuntime) -> TestResult {
         Err(InteractionError::Ambiguous(_))
     ));
     let old = runtime.find_by_id(window, "dynamic")?;
+    runtime.press(&old)?;
     ui.set_mounted(false);
+    assert!(matches!(
+        runtime.release(&old),
+        Err(InteractionError::Stale(_))
+    ));
     assert!(matches!(
         runtime.click(&old),
         Err(InteractionError::Stale(_))
     ));
     ui.set_mounted(true);
-    assert!(runtime.find_by_id(window, "dynamic")?.is_visible());
+    let fresh = runtime.find_by_id(window, "dynamic")?;
+    assert!(fresh.is_visible());
+    runtime.click(&fresh)?;
     assert!(matches!(
         runtime.click(&old),
         Err(InteractionError::Stale(_))
@@ -334,8 +360,31 @@ fn drag_and_drop(runtime: &SnapshotRuntime) -> TestResult {
         Err(InteractionError::DifferentWindows)
     ));
     let target = runtime.find_by_id(ui.window(), "target")?;
+    // As dragging begins, a replacement reuses both the ID and the old position.
+    ui.set_replace(true);
+    assert!(matches!(
+        runtime.drag_and_drop(&source, &target),
+        Err(InteractionError::Stale(_))
+    ));
+    assert!(!ui.get_dragging());
+    assert!(!ui.get_received() && !ui.get_misdelivered());
+
+    // A moving target that repeatedly changes position on entry must cancel.
+    ui.set_replace(false);
+    let target = runtime.find_by_id(ui.window(), "target")?;
+    ui.set_evade(true);
+    assert!(matches!(
+        runtime.drag_and_drop(&source, &target),
+        Err(InteractionError::MovingTarget(_))
+    ));
+    assert!(!ui.get_dragging());
+    assert!(!ui.get_received() && !ui.get_misdelivered());
+
+    // With the original item still present, follow it to its new position.
+    ui.set_evade(false);
     runtime.drag_and_drop(&source, &target)?;
     assert!(ui.get_received());
+    assert!(!ui.get_dragging() && !ui.get_misdelivered());
     assert!(!other.get_received());
     Ok(())
 }

@@ -163,14 +163,23 @@ impl fmt::Display for SnapshotMismatch {
                     expected.0, expected.1, actual.0, actual.1
                 )?;
             }
-            Difference::Pixels(stats) => write!(
-                formatter,
-                "snapshot pixels differ: {}/{} pixels ({:.4}%) exceed the configured channel threshold; maximum channel delta is {}",
-                stats.different_pixels(),
-                stats.total_pixels(),
-                stats.difference_ratio() * 100.0,
-                stats.maximum_channel_delta()
-            )?,
+            Difference::Pixels(stats) => {
+                write!(
+                    formatter,
+                    "snapshot pixels differ: {}/{} pixels ({:.4}%) exceed the configured channel threshold; maximum channel delta is {}",
+                    stats.different_pixels(),
+                    stats.total_pixels(),
+                    stats.difference_ratio() * 100.0,
+                    stats.maximum_channel_delta()
+                )?;
+                if let Some(rect) = stats.difference_bounds() {
+                    write!(
+                        formatter,
+                        "; changed bounds: {}x{} at ({}, {})",
+                        rect.width, rect.height, rect.x, rect.y
+                    )?;
+                }
+            }
         }
 
         write!(formatter, "; baseline: {}", self.baseline_path.display())?;

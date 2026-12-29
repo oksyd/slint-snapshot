@@ -168,7 +168,7 @@ pub enum RuntimeError {
     },
     /// Manual advancement was requested from a real-time clock.
     ManualClockRequired,
-    /// Advancing the manual clock overflowed [`Duration`].
+    /// Advancing the manual clock would exceed Slint's `u64` nanosecond range.
     ClockOverflow {
         /// Elapsed manual-clock time before the attempted advance.
         elapsed: Duration,
@@ -231,7 +231,7 @@ impl fmt::Display for RuntimeError {
             }
             Self::ClockOverflow { elapsed, advance } => write!(
                 formatter,
-                "advancing the manual clock from {elapsed:?} by {advance:?} exceeds Duration"
+                "advancing the manual clock from {elapsed:?} by {advance:?} exceeds Slint's clock range"
             ),
         }
     }
@@ -316,7 +316,7 @@ impl SnapshotRuntime {
     /// # Errors
     ///
     /// Returns an error when the runtime uses real time or the addition would
-    /// overflow [`Duration`].
+    /// exceed Slint's clock range of `u64::MAX` nanoseconds.
     pub fn advance_time(&self, advance: Duration) -> Result<Duration, RuntimeError> {
         self.clock.advance(advance)
     }
@@ -388,8 +388,11 @@ impl SnapshotRuntime {
 
     /// Renders a component window into an in-memory RGBA frame.
     ///
-    /// Two passes are performed so layout and property changes requested
-    /// during the first pass are reflected in the returned frame.
+    /// Pumps timers and animations on every call. A changed window gets two
+    /// passes so layout changes from the first pass are reflected in the frame.
+    /// An idle window shares its last frame until Slint requests a redraw.
+    /// Call [`slint::Window::request_redraw`] for changes outside Slint's
+    /// property system.
     ///
     /// # Errors
     ///
@@ -397,16 +400,36 @@ impl SnapshotRuntime {
     /// the configured pixel budget, or is not owned by this runtime
     /// ([`RuntimeError::UnknownWindow`]).
     pub fn render(&self, component_window: &slint::Window) -> Result<RenderedFrame, RuntimeError> {
+        self.render_sample(component_window).map(|(frame, _)| frame)
+    }
+
+    pub(crate) fn render_sample(
+        &self,
+        component_window: &slint::Window,
+    ) -> Result<(RenderedFrame, bool), RuntimeError> {
         let window = self.adapter(component_window)?;
         slint::platform::update_timers_and_animations();
         window.validate_physical_size(window.physical_size())?;
-        component_window.request_redraw();
+        if !window.needs_redraw.get()
+            && !component_window.has_active_animations()
+            && let Some(frame) = window.last_frame.borrow().as_ref()
+        {
+            return Ok((frame.clone(), false));
+        }
+        window.last_frame.take();
         let _ = window.render_pixels();
+        // A second pass at the same clock tick can clear Slint's animation flag.
+        let animating = component_window.has_active_animations();
         slint::platform::update_timers_and_animations();
         window.validate_physical_size(window.physical_size())?;
-        component_window.request_redraw();
-        let pixels = window.take_snapshot();
-        Ok(RenderedFrame::from_pixels(pixels))
+        // A redraw requested during the second pass must survive this call.
+        window.needs_redraw.set(false);
+        let frame = RenderedFrame::from_pixels(window.take_snapshot());
+        let animating = animating || component_window.has_active_animations();
+        if !animating && !window.needs_redraw.get() {
+            window.last_frame.replace(Some(frame.clone()));
+        }
+        Ok((frame, animating))
     }
 }
 
@@ -479,6 +502,18 @@ fn checked_physical_size(
     ))
 }
 
+// Slint converts the platform's elapsed Duration into a u64 nanosecond tick.
+// Check deadlines as well as explicit advances before that conversion can wrap.
+pub(crate) fn checked_clock_add(
+    elapsed: Duration,
+    advance: Duration,
+) -> Result<Duration, RuntimeError> {
+    elapsed
+        .checked_add(advance)
+        .filter(|&time| time <= Duration::from_nanos(u64::MAX))
+        .ok_or(RuntimeError::ClockOverflow { elapsed, advance })
+}
+
 #[derive(Clone)]
 enum RuntimeClock {
     RealTime { started_at: Instant },
@@ -515,13 +550,7 @@ impl RuntimeClock {
         let Self::Manual { elapsed } = self else {
             return Err(RuntimeError::ManualClockRequired);
         };
-        let current = elapsed.get();
-        let updated = current
-            .checked_add(advance)
-            .ok_or(RuntimeError::ClockOverflow {
-                elapsed: current,
-                advance,
-            })?;
+        let updated = checked_clock_add(elapsed.get(), advance)?;
         elapsed.set(updated);
         Ok(updated)
     }
@@ -538,6 +567,9 @@ pub(crate) struct HeadlessWindow {
     renderer: SoftwareRenderer,
     size: Cell<PhysicalSize>,
     preferred_size: Cell<LogicalSize>,
+    needs_redraw: Cell<bool>,
+    last_frame: RefCell<Option<RenderedFrame>>,
+    pub(crate) pressed_button: Cell<Option<slint::platform::PointerEventButton>>,
     max_pixels: u64,
 }
 
@@ -548,6 +580,9 @@ impl HeadlessWindow {
             renderer: SoftwareRenderer::new_with_repaint_buffer_type(RepaintBufferType::NewBuffer),
             size: Cell::new(PhysicalSize::default()),
             preferred_size: Cell::new(LogicalSize::default()),
+            needs_redraw: Cell::new(true),
+            last_frame: RefCell::new(None),
+            pressed_button: Cell::new(None),
             max_pixels,
         })
     }
@@ -599,7 +634,9 @@ impl HeadlessWindow {
             .zip(premultiplied.as_slice())
         {
             let alpha = source.alpha;
-            if alpha == 0 {
+            if alpha == 255 {
+                *target = Rgba8Pixel::new(source.red, source.green, source.blue, alpha);
+            } else if alpha == 0 {
                 *target = Rgba8Pixel::new(0, 0, 0, 0);
             } else {
                 let unpremultiply = |channel: u8| {
@@ -619,11 +656,16 @@ impl HeadlessWindow {
 }
 
 impl WindowAdapter for HeadlessWindow {
+    fn request_redraw(&self) {
+        self.needs_redraw.set(true);
+    }
+
     fn window(&self) -> &slint::Window {
         &self.window
     }
 
     fn set_size(&self, size: WindowSize) {
+        self.request_redraw();
         let scale_factor = self.window.scale_factor();
         self.size.set(size.to_physical(scale_factor));
         self.window.dispatch_event(WindowEvent::Resized {
@@ -855,6 +897,20 @@ mod tests {
             RuntimeBuilder::new().max_pixels(0).build(),
             Err(RuntimeError::InvalidPixelLimit { max_pixels: 0 })
         ));
+    }
+
+    #[test]
+    fn manual_clock_rejects_advances_beyond_slints_tick_range() {
+        let clock = super::RuntimeClock::new(ClockMode::Manual);
+        let limit = Duration::from_nanos(u64::MAX);
+        assert_eq!(clock.advance(limit).unwrap(), limit);
+        for advance in [Duration::from_nanos(1), Duration::MAX] {
+            assert!(matches!(
+                clock.advance(advance),
+                Err(RuntimeError::ClockOverflow { .. })
+            ));
+            assert_eq!(clock.elapsed(), limit);
+        }
     }
 
     #[test]

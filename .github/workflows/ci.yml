@@ -9,7 +9,7 @@ permissions:
 
 env:
   CARGO_TERM_COLOR: always
-  RUSTUP_TOOLCHAIN: 1.100.1
+  RUSTUP_TOOLCHAIN: 1.101.0
 
 jobs:
   default-features:
@@ -22,7 +22,7 @@ jobs:
           persist-credentials: false
 
       - name: Install Rust toolchain
-        run: rustup toolchain install 1.100.1 --profile minimal --component clippy,rustfmt
+        run: rustup toolchain install 1.101.0 --profile minimal --component clippy,rustfmt
 
       - name: Check formatting
         run: cargo fmt --all -- --check
@@ -51,9 +51,11 @@ jobs:
       - name: Verify no runtime Fontconfig dependency
         shell: bash
         run: |
-          test_binary="$(find target/debug/deps -maxdepth 1 -type f -executable -name 'slint_snapshot-*' | head -n 1)"
-          test -n "${test_binary}"
-          if ldd "${test_binary}" | grep -qi fontconfig; then
+          test_binary="$(cargo test --locked --lib --no-run --message-format=json |
+            jq -er 'select(.reason == "compiler-artifact" and .target.name == "slint_snapshot" and .executable != null) | .executable')"
+          test -x "${test_binary}"
+          libraries="$(ldd "${test_binary}")"
+          if grep -qi fontconfig <<< "${libraries}"; then
             echo "default-feature preview unexpectedly links Fontconfig" >&2
             exit 1
           fi
@@ -83,7 +85,7 @@ jobs:
           persist-credentials: false
 
       - name: Install Rust toolchain
-        run: rustup toolchain install 1.100.1 --profile minimal --component clippy,rustfmt
+        run: rustup toolchain install 1.101.0 --profile minimal --component clippy,rustfmt
 
       - name: Install Fontconfig development files
         if: runner.os == 'Linux'

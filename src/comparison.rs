@@ -20,6 +20,7 @@ use std::error::Error as StdError;
 use std::fmt;
 
 use crate::RenderedFrame;
+use crate::frame::PixelRect;
 
 /// A source of tightly packed, row-major RGBA8 pixels.
 ///
@@ -126,6 +127,13 @@ impl<'a> RgbaView<'a> {
     #[must_use]
     pub fn rgba8(&self) -> &'a [u8] {
         self.pixels
+    }
+
+    fn rows(&self) -> impl Iterator<Item = &'a [[u8; 4]]> {
+        self.pixels
+            .as_chunks::<4>()
+            .0
+            .chunks_exact(self.width as usize)
     }
 }
 
@@ -267,6 +275,7 @@ pub struct DiffStats {
     size: (u32, u32),
     different_pixels: u64,
     maximum_channel_delta: u8,
+    difference_bounds: Option<PixelRect>,
 }
 
 impl DiffStats {
@@ -286,6 +295,15 @@ impl DiffStats {
     #[must_use]
     pub fn different_pixels(&self) -> u64 {
         self.different_pixels
+    }
+
+    /// Returns the smallest physical rectangle containing every pixel over
+    /// the channel threshold, or `None` if no pixel exceeded it.
+    ///
+    /// The pixel budget affects whether a comparison matches, not these bounds.
+    #[must_use]
+    pub fn difference_bounds(&self) -> Option<PixelRect> {
+        self.difference_bounds
     }
 
     /// Returns the fraction of pixels over the configured threshold.
@@ -389,34 +407,79 @@ pub fn compare(
         }));
     }
 
+    // Repeated idle snapshots can share the same immutable pixel buffer.
+    if std::ptr::eq(expected.pixels, actual.pixels) {
+        return ComparisonOutcome::Match(DiffStats {
+            size: expected.dimensions(),
+            different_pixels: 0,
+            maximum_channel_delta: 0,
+            difference_bounds: None,
+        });
+    }
+
+    let (width, height) = expected.dimensions();
     let mut different_pixels = 0_u64;
     let mut maximum_channel_delta = 0_u8;
-    for (expected_pixel, actual_pixel) in expected
-        .rgba8()
-        .as_chunks::<4>()
-        .0
-        .iter()
-        .zip(actual.rgba8().as_chunks::<4>().0)
-    {
-        let delta = expected_pixel
-            .iter()
-            .zip(actual_pixel)
-            .map(|(&expected, &actual)| expected.abs_diff(actual))
-            .max()
-            .unwrap_or(0);
-        different_pixels += u64::from(delta > policy.channel_delta_threshold());
-        maximum_channel_delta = maximum_channel_delta.max(delta);
+    let threshold = policy.channel_delta_threshold();
+    let (mut left, mut top, mut right, mut bottom) = (width, height, 0, 0);
+    for (y, (expected_row, actual_row)) in (0..height).zip(expected.rows().zip(actual.rows())) {
+        compare_row(expected_row, actual_row, |x, delta| {
+            if delta > threshold {
+                different_pixels += 1;
+                left = left.min(x);
+                top = top.min(y);
+                right = right.max(x);
+                bottom = y;
+            }
+            maximum_channel_delta = maximum_channel_delta.max(delta);
+        });
     }
 
     let stats = DiffStats {
         size: expected.dimensions(),
         different_pixels,
         maximum_channel_delta,
+        difference_bounds: (different_pixels > 0)
+            .then(|| PixelRect::new(left, top, right - left + 1, bottom - top + 1)),
     };
     if different_pixels <= policy.max_pixels_over_threshold() {
         ComparisonOutcome::Match(stats)
     } else {
         ComparisonOutcome::Mismatch(Difference::Pixels(stats))
+    }
+}
+
+fn compare_row(expected: &[[u8; 4]], actual: &[[u8; 4]], mut record: impl FnMut(u32, u8)) {
+    const BLOCK_PIXELS: u32 = 8;
+    const BLOCK: usize = BLOCK_PIXELS as usize;
+    let delta = |a: &[u8; 4], b: &[u8; 4]| {
+        a.iter()
+            .zip(b)
+            .map(|(&a, &b)| a.abs_diff(b))
+            .max()
+            .unwrap_or(0)
+    };
+
+    // Most rows of a snapshot match exactly, even on a failing comparison.
+    if expected.len() >= BLOCK && expected == actual {
+        return;
+    }
+    let (a, tail_a) = expected.as_chunks::<BLOCK>();
+    let (b, tail_b) = actual.as_chunks::<BLOCK>();
+    let mut x = 0;
+    for (a, b) in a.iter().zip(b) {
+        if a != b {
+            // Compute independent channel deltas in fixed-size batches so the
+            // compiler can vectorize them separately from the statistics.
+            let deltas: [u8; BLOCK] = std::array::from_fn(|i| delta(&a[i], &b[i]));
+            for (value, column) in deltas.into_iter().zip(x..) {
+                record(column, value);
+            }
+        }
+        x += BLOCK_PIXELS;
+    }
+    for ((a, b), column) in tail_a.iter().zip(tail_b).zip(x..) {
+        record(column, delta(a, b));
     }
 }
 
@@ -437,6 +500,69 @@ mod tests {
     use super::{
         ComparisonOutcome, ComparisonPolicy, Difference, InvalidRgbaImage, RgbaView, compare,
     };
+    use crate::frame::PixelRect;
+
+    #[test]
+    fn comparison_matches_scalar_reference_across_block_boundaries() {
+        for width in [1, 7, 8, 9, 15, 16, 17, 31, 32, 33, 129] {
+            let bytes: Vec<_> = (0..=255_u8).cycle().take(width as usize * 5 * 4).collect();
+            let expected = RgbaView::new(width, 5, &bytes).unwrap();
+            for step in [1, 7, 64, bytes.len()] {
+                let mut changed = bytes.clone();
+                for (index, channel) in changed.iter_mut().rev().step_by(step).enumerate() {
+                    *channel ^= [1, 128, 255, 3][index % 4];
+                }
+                let actual = RgbaView::new(width, 5, &changed).unwrap();
+                for (threshold, budget) in [(0, 0), (1, 2), (127, 0), (255, 0)] {
+                    let policy = if threshold == 0 {
+                        ComparisonPolicy::Exact
+                    } else {
+                        ComparisonPolicy::PixelTolerance {
+                            channel_delta_threshold: threshold,
+                            max_pixels_over_threshold: budget,
+                        }
+                    };
+                    let result = compare(expected, actual, policy);
+                    let mut points = Vec::new();
+                    let mut maximum = 0;
+                    for y in 0..5 {
+                        for x in 0..width {
+                            let start = (y * width + x) as usize * 4;
+                            let delta = (start..start + 4)
+                                .map(|i| bytes[i].abs_diff(changed[i]))
+                                .max()
+                                .unwrap();
+                            maximum = maximum.max(delta);
+                            if delta > threshold {
+                                points.push((x, y));
+                            }
+                        }
+                    }
+                    let bounds = points.first().map(|&(_, top)| {
+                        let left = points.iter().map(|p| p.0).min().unwrap();
+                        let right = points.iter().map(|p| p.0).max().unwrap();
+                        let bottom = points.last().unwrap().1;
+                        PixelRect::new(left, top, right - left + 1, bottom - top + 1)
+                    });
+                    let stats = super::DiffStats {
+                        size: (width, 5),
+                        different_pixels: points.len() as u64,
+                        maximum_channel_delta: maximum,
+                        difference_bounds: bounds,
+                    };
+                    let reference = if stats.different_pixels <= budget {
+                        ComparisonOutcome::Match(stats)
+                    } else {
+                        ComparisonOutcome::Mismatch(Difference::Pixels(stats))
+                    };
+                    assert_eq!(
+                        result, reference,
+                        "width={width}, step={step}, policy={policy:?}"
+                    );
+                }
+            }
+        }
+    }
 
     #[test]
     fn validates_rgba_shape() {
@@ -472,6 +598,7 @@ mod tests {
         assert_eq!(stats.different_pixels(), 1);
         assert!((stats.difference_ratio() - 0.5).abs() < f64::EPSILON);
         assert_eq!(stats.maximum_channel_delta(), 5);
+        assert_eq!(stats.difference_bounds(), Some(PixelRect::new(1, 0, 1, 1)));
     }
 
     #[test]
@@ -490,6 +617,27 @@ mod tests {
         };
         assert_eq!(stats.different_pixels(), 1);
         assert_eq!(stats.maximum_channel_delta(), 3);
+        assert_eq!(stats.difference_bounds(), Some(PixelRect::new(1, 0, 1, 1)));
+    }
+
+    #[test]
+    fn bounds_enclose_only_pixels_over_the_threshold_across_rows() {
+        let expected = RgbaView::new(4, 3, &[0; 48]).unwrap();
+        let mut pixels = [0; 48];
+        pixels[0] = 2; // At the inclusive threshold.
+        pixels[31] = 3; // Alpha at (3, 1).
+        pixels[36] = 4; // Red at (1, 2).
+        let actual = RgbaView::new(4, 3, &pixels).unwrap();
+        let policy = ComparisonPolicy::PixelTolerance {
+            channel_delta_threshold: 2,
+            max_pixels_over_threshold: 2,
+        };
+        let outcome = compare(expected, actual, policy);
+        let stats = outcome.match_stats().unwrap();
+        assert_eq!(stats.different_pixels(), 2);
+        assert_eq!(stats.difference_bounds(), Some(PixelRect::new(1, 1, 3, 2)));
+        let identical = compare(actual, actual, ComparisonPolicy::Exact);
+        assert_eq!(identical.match_stats().unwrap().difference_bounds(), None);
     }
 
     #[test]

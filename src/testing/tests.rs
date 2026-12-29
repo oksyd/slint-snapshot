@@ -98,6 +98,7 @@ fn baseline_lifecycle_is_explicit_and_preserves_failed_baselines() {
     .expect_err("changed image must fail verification");
     let report = mismatch.mismatch().expect("structured mismatch");
     assert!(matches!(report.difference(), Difference::Pixels(_)));
+    assert!(report.to_string().contains("changed bounds: 2x2 at (0, 0)"));
     assert!(report.artifacts().unwrap().expected().exists());
     assert!(report.artifacts().unwrap().actual().exists());
     assert!(
